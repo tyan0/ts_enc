@@ -33,29 +33,103 @@ def get_stream_start_time(filepath, stream_specifier):
     return float(res.splitlines()[0]) if res else 0.0
 
 def get_valid_audio_streams(filepath):
-    cmd = [
+    """
+    本編映像(v:0)が属するProgram内の音声ストリームだけを対象とし、
+    実際に有効なチャンネル数(channels > 0)と音声パケットが存在するものの
+    (音声相対インデックス, start_time) のリストを返す。
+    """
+    # 1. 全音声ストリームの index と channels, start_time を取得（-map 0:a:<a_idx> のインデックス特定用）
+    cmd_all = [
         "ffprobe", "-v", "error",
         "-analyzeduration", f"{PROBE_SECONDS}M",
         "-probesize", f"{PROBE_SECONDS}M",
         "-select_streams", "a",
-        "-show_entries", "stream=channels,start_time",
+        "-show_entries", "stream=index,channels,start_time",
         "-of", "csv=p=0",
         filepath
     ]
-    res = subprocess.check_output(cmd, text=True).strip()
-    valid_streams = []
-    if not res:
-        return valid_streams
+    res_all = subprocess.check_output(cmd_all, text=True).strip()
+    if not res_all:
+        return []
 
-    for a_idx, line in enumerate(res.splitlines()):
+    all_audio_map = {}
+    for a_idx, line in enumerate(res_all.splitlines()):
         parts = line.split(",")
         try:
-            channels = int(parts[0]) if len(parts) > 0 and parts[0] else 0
-            start_t = float(parts[1]) if len(parts) > 1 and parts[1] else 0.0
+            s_index = int(parts[0])
+            channels = int(parts[1]) if len(parts) > 1 and parts[1] else 0
+            start_t = float(parts[2]) if len(parts) > 2 and parts[2] else 0.0
         except ValueError:
             continue
-        if channels > 0:
+        all_audio_map[s_index] = (a_idx, channels, start_t)
+
+    # 2. 本編映像(v:0)が属する Program ID を特定する
+    cmd_prog = [
+        "ffprobe", "-v", "error",
+        "-analyzeduration", f"{PROBE_SECONDS}M",
+        "-probesize", f"{PROBE_SECONDS}M",
+        "-show_entries", "program=program_id:program_stream=index,codec_type",
+        "-of", "default=noprint_wrappers=1",
+        filepath
+    ]
+    prog_lines = subprocess.check_output(cmd_prog, text=True).strip().splitlines()
+
+    main_prog_audio_indices = []
+    cur_prog_streams = []
+    has_video = False
+    cur_s_idx = None
+
+    for line in prog_lines:
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k == "program_id":
+            if has_video and cur_prog_streams:
+                main_prog_audio_indices = cur_prog_streams
+                break
+            cur_prog_streams = []
+            has_video = False
+            cur_s_idx = None
+        elif k == "index":
+            try:
+                cur_s_idx = int(v)
+            except ValueError:
+                cur_s_idx = None
+        elif k == "codec_type":
+            if v == "video":
+                has_video = True
+            elif v == "audio" and cur_s_idx is not None:
+                cur_prog_streams.append(cur_s_idx)
+
+    if not main_prog_audio_indices and has_video and cur_prog_streams:
+        main_prog_audio_indices = cur_prog_streams
+
+    # 対象となる stream index の候補（Program特定できた場合はそのProgram内のみ）
+    target_indices = main_prog_audio_indices if main_prog_audio_indices else list(all_audio_map.keys())
+
+    valid_streams = []
+    for s_idx in target_indices:
+        if s_idx not in all_audio_map:
+            continue
+        a_idx, channels, start_t = all_audio_map[s_idx]
+        if channels <= 0:
+            continue
+
+        # 3. 実際に有効な音声パケットが流れているか（空の幽霊ストリームでないか）先頭60秒間で1パケット確認
+        cmd_chk = [
+            "ffprobe", "-v", "error",
+            "-analyzeduration", f"{PROBE_SECONDS}M",
+            "-probesize", f"{PROBE_SECONDS}M",
+            "-select_streams", f"a:{a_idx}",
+            "-read_intervals", f"%+{PROBE_SECONDS}",
+            "-show_entries", "packet=size",
+            "-of", "csv=p=0",
+            filepath
+        ]
+        chk_out = subprocess.check_output(cmd_chk, text=True).strip()
+        if any(line.strip().isdigit() and int(line.strip()) > 0 for line in chk_out.splitlines()[:5]):
             valid_streams.append((a_idx, start_t))
+
     return valid_streams
 
 def find_dgindex_main_aac(base_path):
