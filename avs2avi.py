@@ -12,7 +12,7 @@ OUTPUT_SUFFIX = "-CRF23-aac"  # basename(および解像度)のさらに後ろ�
 PROBE_SECONDS = 60            # 副音声などを探すために先頭から解析する秒数
 MANUAL_OFFSET = 0             # 手動微調整用オフセット（通常は 0）
 FPS_30 = 30000 / 1001
-IVTC_FILTER = "fieldmatch,yadif=deint=interlaced,decimate,fps=24000/1001,scale=1280:720"
+IVTC_FILTER = "fieldmatch,yadif=deint=interlaced,decimate,fps=24000/1001,scale=1280:720,hqdn3d=1.5:3:4:4"
 VIDEO_ENC = "-c:v h264_nvenc -preset p7 -tune hq -rc vbr -cq 23 -b:v 0 -aspect 16:9"
 # ================
 
